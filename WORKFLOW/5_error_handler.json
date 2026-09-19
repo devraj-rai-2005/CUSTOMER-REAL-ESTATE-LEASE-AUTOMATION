@@ -1,0 +1,397 @@
+{
+  "name": "5_error_handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "ea6b850f-8843-48d1-a536-0658111d8490",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1120,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const msg = ($json.execution && $json.execution.error && $json.execution.error.message) || $json.error?.message || '';\nlet category = 'unknown';\nif (/rate.?limit|429/i.test(msg)) category = 'rate_limit';\nelse if (/timeout|ETIMEDOUT/i.test(msg)) category = 'timeout';\nelse if (/VALIDATION_FAILED/.test(msg)) category = 'validation';\nelse if (/SECURITY/.test(msg)) category = 'security';\nreturn [{ json: { ...$json, category, errorMessage: msg } }];"
+      },
+      "id": "adbf439c-c685-4f3c-befe-83f06c3234ee",
+      "name": "Classify Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -880,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_logs (workflow_name, execution_id, step, status, metadata)\nVALUES ($1, $2, $3, 'failed', $4::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [\n  $json.workflow?.name || 'Unknown Workflow',\n  String($json.execution?.id || 'N/A'),\n  $json.execution?.lastNodeExecuted || $json.execution?.error?.node?.name || 'unknown',\n  JSON.stringify({\n    category: $json.category,\n    error: $json.errorMessage,\n    stack: $json.execution?.error?.stack || null\n  })\n] }}"
+        }
+      },
+      "id": "1860a34c-519c-4e9a-b753-c5f2c685bdf3",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -704,
+        16
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Classify Error').first().json.category }}",
+                    "rightValue": "rate_limit",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "cf1432d3-42e0-40d6-ab61-eac717c611de"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "82f92ec9-062a-4ab0-a393-d3bf7b81bbf6",
+                    "leftValue": "={{ $('Classify Error').first().json.category }}",
+                    "rightValue": "timeout",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "ff6ff9d8-d2d6-4a3d-8aaa-ee5c54fde7d9",
+                    "leftValue": "={{ $('Classify Error').first().json.category }}",
+                    "rightValue": "validation",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "058ac7a7-e0d3-48fe-913d-c1fb2d8c2bf1",
+                    "leftValue": "={{ $('Classify Error').first().json.category }}",
+                    "rightValue": "security",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "1805a1ba-aa22-43c8-bbb9-cc308ac5a255",
+      "name": "Route by Category",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -400,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C0C1NUXNASG"
+        },
+        "text": "=:warning: Validation failure in *{{ $('Classify Error').first().json.workflow?.name || 'Unknown Workflow' }}* (Execution `{{ $('Classify Error').first().json.execution?.id }}`): {{ $('Classify Error').first().json.errorMessage }}.",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "c8eacd3e-fce8-4de5-8901-0a21244dfe39",
+      "name": "Alert Ops - Validation",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        -16,
+        -160
+      ],
+      "webhookId": "121e19d2-af7b-47c5-8809-74995c97319e",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "C0C1NUXNASG"
+        },
+        "text": "=:red_circle: *Workflow Failure Alert* in *{{ $('Classify Error').first().json.workflow?.name || 'Unknown Workflow' }}* (Node: `{{ $('Classify Error').first().json.execution?.lastNodeExecuted || $('Classify Error').first().json.execution?.error?.node?.name || 'Unknown' }}`):\n```{{ $('Classify Error').first().json.errorMessage }}```",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "2623e1d8-494f-466c-822b-f4bce5d1eb9e",
+      "name": "Alert Ops - Unknown",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        -16,
+        272
+      ],
+      "webhookId": "44f4fe91-3423-4dfb-8b7e-d0029f893625",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "# ERROR TRIGGER",
+        "height": 192,
+        "width": 352,
+        "color": "#320606"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1344,
+        -32
+      ],
+      "typeVersion": 1,
+      "id": "f70015d4-3fc3-44c0-b070-9da546893a31",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "# CHECKING ERROR",
+        "height": 256,
+        "width": 352,
+        "color": "#420B23"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -928,
+        -80
+      ],
+      "typeVersion": 1,
+      "id": "a90c0df9-adeb-4949-b12d-e310e90e2473",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0C1NUXNASG",
+          "mode": "id"
+        },
+        "text": "=<!here> :rotating_light: *SECURITY Failure* in *{{ $('Classify Error').first().json.workflow?.name || 'Unknown Workflow' }}* (Execution `{{ $('Classify Error').first().json.execution?.id }}`): {{ $('Classify Error').first().json.errorMessage }}.",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "cdba663b-5a25-4182-b9ed-a923134c3668",
+      "name": "Alert Ops - Security",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        -16,
+        48
+      ],
+      "webhookId": "eb8640a8-e6a8-41ac-990d-d60e5e7a2754",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "# ROUTES",
+        "height": 352,
+        "width": 272,
+        "color": "#1B0623"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -480,
+        -128
+      ],
+      "typeVersion": 1,
+      "id": "39f204eb-a1a4-4fa1-a84c-58b0917be386",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "# SLACK ALERT",
+        "height": 704,
+        "width": 352,
+        "color": "#052229"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -128,
+        -256
+      ],
+      "typeVersion": 1,
+      "id": "86b177af-83f4-4f37-a435-e20cd87bc883",
+      "name": "Sticky Note3"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Classify Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Error": {
+      "main": [
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error": {
+      "main": [
+        [
+          {
+            "node": "Route by Category",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Category": {
+      "main": [
+        [],
+        [],
+        [
+          {
+            "node": "Alert Ops - Validation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Ops - Security",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Ops - Unknown",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        []
+      ]
+    },
+    "Alert Ops - Validation": {
+      "main": [
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "1cd746f7-66ac-476b-84c9-e4aaed3005e2",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f9858edc060d4ef10e74815cdc4d84df2f3f450a335fa0c7add40cb11bdaaafc"
+  },
+  "nodeGroups": [],
+  "id": "6bQ6KwffbLKRTcZt",
+  "tags": []
+}

@@ -1,0 +1,369 @@
+{
+  "name": "4_Lease_RAG_Q&A",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "# SLACK RESPONSE",
+        "height": 464,
+        "width": 512,
+        "color": "#08272B"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -496,
+        -272
+      ],
+      "typeVersion": 1,
+      "id": "f158fca2-d18f-48ff-bf1e-49ae3db59a20",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "# CONTEXT PROCESSING AND RESPONSE",
+        "height": 320,
+        "width": 512,
+        "color": "#091525"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1104,
+        -224
+      ],
+      "typeVersion": 1,
+      "id": "66d357d7-51cf-4ec1-b0e3-fa638d58c9b4",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "# QUESTION EMBED",
+        "height": 320,
+        "width": 448,
+        "color": "#190529"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1648,
+        -240
+      ],
+      "typeVersion": 1,
+      "id": "d0b58af3-6b98-42a9-8e00-f849575292e8",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "# CHECKIN CLIENT",
+        "height": 256,
+        "width": 208,
+        "color": "#210313"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1936,
+        -192
+      ],
+      "typeVersion": 1,
+      "id": "7fc73f6c-9b78-440f-bf2f-a37f268f71d9",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "# TRIGGER",
+        "height": 240,
+        "width": 384,
+        "color": "#2B0808"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2400,
+        -192
+      ],
+      "typeVersion": 1,
+      "id": "70b77ef2-ef4c-454b-aac5-786fe8630bc3",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent?key=AIzaSyDx4f4Jr4YkOvXnt8wqGuWz6gUCwypFNb0",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ \n  JSON.stringify({\n    system_instruction: {\n      parts: [{\n        text: \"Answer the property manager's question using ONLY the provided lease clauses. Cite the tenant name and page number for every claim. If the answer is not in the provided context, say so explicitly - never guess.\"\n      }]\n    },\n    contents: [{\n      parts: [{\n        text: \"Lease clauses:\\n\\n\" + $json.context + \"\\n\\nQuestion: \" + $json.question\n      }]\n    }],\n    generationConfig: {\n      maxOutputTokens: 1024,\n      temperature: 0.2\n    }\n  }) \n}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -784,
+        -112
+      ],
+      "id": "32970dfb-1b5d-46a9-821d-3c0b39915246",
+      "name": "Ask Gemini - RAG Answer"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_logs (workflow_name, execution_id, step, status, metadata) VALUES ('lease-rag-qa', $1, 'query_answered', 'success', $2::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$execution.id, JSON.stringify({question: $json.question, answer: $json.text})] }}"
+        }
+      },
+      "id": "4bcd09d6-5b06-44bb-adc3-7d12a7e6f0c2",
+      "name": "Log Query",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -176,
+        32
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.response_url}}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({response_type: 'in_channel', text: $json.text}) }}",
+        "options": {}
+      },
+      "id": "2ef5c75b-c0f5-406d-81c3-011251340533",
+      "name": "Post Answer to Slack response_url",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -176,
+        -224
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const geminiResponse = $json;\nconst answer = geminiResponse.candidates?.[0]?.content?.parts?.[0]?.text || \"No response generated.\";\n\nreturn [{\n  json: {\n    response_url: $('Assemble Context').first().json.response_url,\n    text: answer,\n    question: $('Assemble Context').first().json.question\n  }\n}];"
+      },
+      "id": "c0b45140-dd88-4761-af11-4370a80e46b2",
+      "name": "Format Slack Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -432,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const clauses = $input.all().map(i => i.json);\nconst context = clauses.map((c, idx) =>\n  `[${idx+1}] Tenant: ${c.tenant_name} | Page ${c.page_number} | Type: ${c.clause_type}\\n${c.clause_text}`\n).join('\\n\\n');\nreturn [{ json: { context, question: $('Verify Slack Signature').first().json.text, response_url: $('Verify Slack Signature').first().json.response_url } }];"
+      },
+      "id": "b1c7c5b4-6174-438d-8872-edf990b156f6",
+      "name": "Assemble Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1024,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT lc.clause_text, lc.clause_type, lc.page_number, l.lease_id,\n       COALESCE(t.legal_name, 'Acme Corp Retail') AS tenant_name,\n       1 - (lc.embedding <=> $2::vector) AS similarity\nFROM lease_clauses lc\nJOIN leases l ON l.lease_id = lc.lease_id\nLEFT JOIN tenants t ON t.tenant_id = l.tenant_id\nWHERE lc.client_id = $1\nORDER BY lc.embedding <=> $2::vector\nLIMIT 8;",
+        "options": {
+          "queryReplacement": "={{ [$('Resolve Client from Team').first().json.client_id, JSON.stringify($json.data[0].embedding)] }}"
+        }
+      },
+      "id": "657eb7e8-fde6-45b6-8136-19d72e1e19a1",
+      "name": "Vector Similarity Search",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1360,
+        -112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.voyageai.com/v1/embeddings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer pa-MtigINFacCtL7HTde6SZaEYmln2M0E5OiH_djRWs5Hb"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  input: [$('Verify Slack Signature').first().json.text],\n  model: 'voyage-3-large',\n  input_type: 'query',\n  output_dimension: 1024\n}) }}",
+        "options": {}
+      },
+      "id": "5ec199ea-0967-47ab-9d4f-eb97eb27d04a",
+      "name": "Embed Question - Voyage AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1584,
+        -112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT client_id FROM client_routing WHERE slack_team_id = $1;",
+        "options": {
+          "queryReplacement": "={{ [$json.team_id] }}"
+        }
+      },
+      "id": "bd676310-b17e-4aae-84c7-4b262d042d57",
+      "name": "Resolve Client from Team",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1888,
+        -112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack/commands",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "1985f120-b5e4-4c7b-a59a-59555a77afa1",
+      "name": "Webhook - Slack Slash Command",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -2176,
+        -112
+      ],
+      "webhookId": "6ec952f9-2432-43b1-988e-d967370eeeb0"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Ask Gemini - RAG Answer": {
+      "main": [
+        [
+          {
+            "node": "Format Slack Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Slack Response": {
+      "main": [
+        [
+          {
+            "node": "Log Query",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Post Answer to Slack response_url",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Context": {
+      "main": [
+        [
+          {
+            "node": "Ask Gemini - RAG Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vector Similarity Search": {
+      "main": [
+        [
+          {
+            "node": "Assemble Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Question - Voyage AI": {
+      "main": [
+        [
+          {
+            "node": "Vector Similarity Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Client from Team": {
+      "main": [
+        [
+          {
+            "node": "Embed Question - Voyage AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Slack Slash Command": {
+      "main": [
+        [
+          {
+            "node": "Resolve Client from Team",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "9ace9411-0f73-42c5-9f37-2ace27e2f927",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f9858edc060d4ef10e74815cdc4d84df2f3f450a335fa0c7add40cb11bdaaafc"
+  },
+  "nodeGroups": [],
+  "id": "1V2OjJNrQPOUEXLG",
+  "tags": []
+}

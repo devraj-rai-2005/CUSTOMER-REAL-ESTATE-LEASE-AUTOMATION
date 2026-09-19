@@ -1,0 +1,937 @@
+{
+  "name": "1_ Ingestion & Extraction",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lease-intake/:clientSlug",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "c05b973e-d000-43c2-a45b-1cb9906316d7",
+      "name": "Webhook - Lease Upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -976,
+        192
+      ],
+      "webhookId": "17ebeaba-b8a7-4fcc-b869-a3fc24ceaa14"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT client_id, slack_channel_id FROM client_routing WHERE sender_domain = split_part($1, '@', 2) LIMIT 1;",
+        "options": {
+          "queryReplacement": "={{ [$json.from.value[0].address] }}"
+        }
+      },
+      "id": "501723e2-7333-4c83-b6b6-6894e3397a1b",
+      "name": "Resolve Client from Sender",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -752,
+        432
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $binary.lease_file.mimeType }}",
+              "rightValue": "application/pdf",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "c2",
+              "leftValue": "={{ Number($binary.lease_file.fileSizeBytes || parseInt($binary.lease_file.fileSize) * 1024) }}",
+              "rightValue": 26214400,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3a5fa553-2d9c-4924-8666-5b8e147999a8",
+      "name": "File Type & Size Gate",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": \"invalid file: must be PDF under 25MB\" } }}",
+        "options": {}
+      },
+      "id": "600bc428-51b3-437f-bf8d-4cb51f70069c",
+      "name": "Respond 400 Invalid File",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        112,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT lease_id FROM leases WHERE source_file_hash = $1;",
+        "options": {
+          "queryReplacement": "={{ [$json.source_file_hash] }}"
+        }
+      },
+      "id": "52b0fbaf-c4b0-4c5c-aef2-312b4f848b4b",
+      "name": "Check Duplicate",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        480,
+        240
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "d1",
+              "leftValue": "={{ $json.lease_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e03c333c-0fbb-467d-9d4d-fa8e343a298a",
+      "name": "Is Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        736,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"already_processed\", \"lease_id\": $json.lease_id } }}",
+        "options": {}
+      },
+      "id": "aa836bad-a0f9-48e5-b70f-dc66e8b443dd",
+      "name": "Respond 200 Already Processed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        976,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.item.json;\n\n// Define required fields to pass validation\nconst required = ['lease_start_date', 'lease_end_date', 'base_rent', 'rent_frequency'];\nconst missing = required.filter(f => item[f] === undefined || item[f] === null);\n\nif (missing.length > 0) {\n  throw new Error(`VALIDATION_FAILED: Missing required fields: ${missing.join(', ')}`);\n}\n\n// Validate date formats (YYYY-MM-DD)\nconst dateRegex = /^\\d{4}-\\d{2}-\\d{2}$/;\nif (item.lease_start_date && !dateRegex.test(item.lease_start_date)) {\n  throw new Error(`VALIDATION_FAILED: Invalid lease_start_date format: ${item.lease_start_date}`);\n}\nif (item.lease_end_date && !dateRegex.test(item.lease_end_date)) {\n  throw new Error(`VALIDATION_FAILED: Invalid lease_end_date format: ${item.lease_end_date}`);\n}\n\n// Validate numeric base rent\nif (typeof item.base_rent !== 'number' || isNaN(item.base_rent) || item.base_rent <= 0) {\n  throw new Error(`VALIDATION_FAILED: Invalid base_rent: ${item.base_rent}`);\n}\n\n// Return the clean, validated record\nreturn {\n  json: {\n    ...item,\n    validation_status: 'PASSED',\n    validated_at: new Date().toISOString()\n  }\n};"
+      },
+      "id": "25b0311e-71d6-48ad-bdd1-389d6981386f",
+      "name": "Validate Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2256,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO leases (\n  client_id,\n  source_file_hash,\n  source_file_url,\n  lease_start_date,\n  lease_end_date,\n  base_rent,\n  rent_frequency,\n  escalation_type,\n  escalation_rate,\n  security_deposit,\n  cam_charges_annual,\n  renewal_option,\n  renewal_notice_days,\n  break_clause_present,\n  break_clause_terms,\n  raw_extraction,\n  status\n) VALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'PENDING_APPROVAL'\n)\nRETURNING lease_id, client_id, status;",
+        "options": {
+          "queryReplacement": "={{ [\n  $json.client_id,\n  $json.source_file_hash,\n  $json.source_file_url,\n  $json.lease_start_date,\n  $json.lease_end_date,\n  $json.base_rent,\n  $json.rent_frequency,\n  $json.escalation_type,\n  $json.escalation_rate,\n  $json.security_deposit,\n  $json.cam_charges_annual,\n  $json.renewal_option,\n  $json.renewal_notice_days,\n  $json.break_clause_present,\n  $json.break_clause_terms,\n  JSON.stringify($json.raw_extraction)\n] }}"
+        }
+      },
+      "id": "fb05b0d6-0e2a-40ff-bc61-4718d6a8fb47",
+      "name": "Insert Lease Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2480,
+        256
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.voyageai.com/v1/embeddings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer pa-MtigINFacCtL7HTde6SZaEYmln2M0E5OiH_djRWs5Hb"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  JSON.stringify({\n    \"model\": \"voyage-3\",\n    \"input\": $json.clauses.map(c => c.clause_text)\n  })\n}}",
+        "options": {}
+      },
+      "id": "3ad7a2aa-7db2-4866-baee-fdf60ace93de",
+      "name": "Embed Clause - Voyage AI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3040,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO lease_clauses (\n  lease_id,\n  clause_type,\n  clause_text,\n  embedding\n) VALUES (\n  $1, $2, $3, $4::vector\n);",
+        "options": {
+          "queryReplacement": "={{ [\n  $json.lease_id,\n  $json.clause_type,\n  $json.clause_text,\n  $json.embedding\n] }}"
+        }
+      },
+      "id": "814938a9-1274-4fa4-89dd-101eb8c6a1bf",
+      "name": "Insert Lease Clause",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        3488,
+        256
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0C1NUXNASG",
+          "mode": "id"
+        },
+        "messageType": "block",
+        "blocksUi": "={{\n  JSON.stringify([\n    {\n      \"type\": \"header\",\n      \"text\": {\n        \"type\": \"plain_text\",\n        \"text\": \"📄 New Commercial Lease Extracted\",\n        \"emoji\": true\n      }\n    },\n    {\n      \"type\": \"section\",\n      \"fields\": [\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*Lease ID:*\\n`\" + $('Insert Lease Record').first().json.lease_id + \"`\"\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*Status:*\\n🟡 `PENDING_APPROVAL`\"\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*Base Rent:*\\n$\" + Number($('Validate Extraction').first().json.base_rent).toLocaleString() + \" (\" + $('Validate Extraction').first().json.rent_frequency + \")\"\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*Term:*\\n\" + $('Validate Extraction').first().json.lease_start_date + \" to \" + $('Validate Extraction').first().json.lease_end_date\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*Escalation:*\\n\" + $('Validate Extraction').first().json.escalation_type + \" (\" + ($('Validate Extraction').first().json.escalation_rate ? ($('Validate Extraction').first().json.escalation_rate * 100) + \"%\" : \"N/A\") + \")\"\n        },\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"*Security Deposit:*\\n$\" + Number($('Validate Extraction').first().json.security_deposit || 0).toLocaleString()\n        }\n      ]\n    },\n    {\n      \"type\": \"section\",\n      \"text\": {\n        \"type\": \"mrkdwn\",\n        \"text\": \"*Break Clause:*\\n\" + ($('Validate Extraction').first().json.break_clause_terms || \"None specified\")\n      }\n    },\n    {\n      \"type\": \"actions\",\n      \"elements\": [\n        {\n          \"type\": \"button\",\n          \"text\": {\n            \"type\": \"plain_text\",\n            \"text\": \"View Source PDF ↗\",\n            \"emoji\": true\n          },\n          \"url\": $('Validate Extraction').first().json.source_file_url,\n          \"action_id\": \"view_pdf_btn\"\n        }\n      ]\n    },\n    {\n      \"type\": \"context\",\n      \"elements\": [\n        {\n          \"type\": \"mrkdwn\",\n          \"text\": \"Extracted with \" + $('Validate Extraction').first().json.extraction_model + \" • Confidence: \" + ($('Validate Extraction').first().json.confidence_score * 100) + \"%\"\n        }\n      ]\n    }\n  ])\n}}",
+        "text": "New Commercial Lease Extracted - Approval Required",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "edafb751-edfc-4173-973a-cd2dd08b9ce1",
+      "name": "Post Approval to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3888,
+        256
+      ],
+      "webhookId": "637438eb-6faa-42db-8816-0c15ff64820b",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO audit_logs (\n  lease_id,\n  client_id,\n  step_name,\n  status,\n  metadata,\n  created_at\n) VALUES (\n  $1,\n  $2,\n  'INGESTION_AND_EXTRACTION_COMPLETE',\n  'SUCCESS',\n  $3,\n  NOW()\n);",
+        "options": {
+          "queryReplacement": "={{ [\n  $('Insert Lease Record').first().json.lease_id,\n  $('Insert Lease Record').first().json.client_id,\n  JSON.stringify({\n    slack_message_ts: $json.message.ts,\n    slack_channel: $json.channel,\n    clauses_embedded: $('Prepare Clauses').first().json.clauses.length,\n    model: $('Validate Extraction').first().json.extraction_model\n  })\n] }}"
+        }
+      },
+      "id": "c67f33cb-c346-4228-9e9a-85ec881f57d7",
+      "name": "Log Step - Ingestion Complete",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4112,
+        256
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"status\": \"submitted_for_review\", \"lease_id\": $('Insert Lease Record').first().json.lease_id } }}",
+        "options": {}
+      },
+      "id": "e888995c-5c7d-4989-a511-2a4c1e9fbb7f",
+      "name": "Respond 200 Processing Complete",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4336,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "value": "={{ $json.params.clientSlug }}",
+        "dataPropertyName": "expected_signature"
+      },
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        -656,
+        192
+      ],
+      "id": "14faf10d-2e19-45fa-828f-f95a459a4291",
+      "name": "Generate Expected HMAC",
+      "credentials": {
+        "crypto": {
+          "id": "Rw0cQWID0un102i8",
+          "name": "Crypto account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyHour"
+            }
+          ]
+        },
+        "simple": false,
+        "filters": {
+          "q": "label:Label_LeaseIntake has:attachment filename:pdf"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "id": "e82147ed-cd51-4c6e-8fe2-749596658a6e",
+      "name": "Gmail Trigger - Lease Inbox",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -976,
+        432
+      ],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "0m3qPrsPPquI0IiG",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Retrieve the binary attachment from the Gmail Trigger step\nconst gmailBinary = $('Gmail Trigger - Lease Inbox').first().binary;\nconst binaryKey = Object.keys(gmailBinary || {})[0];\n\nif (!binaryKey) {\n  throw new Error(\"No PDF attachment found from Gmail trigger.\");\n}\n\nreturn [{\n  json: {\n    ...$input.item.json,\n    clientSlug: $input.item.json.client_slug || 'acme-corp',\n    source: 'gmail'\n  },\n  binary: {\n    lease_file: gmailBinary[binaryKey]\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -512,
+        432
+      ],
+      "id": "20e2479c-cd4e-4455-94df-4fb719bbb129",
+      "name": "Normalize Gmail Intake"
+    },
+    {
+      "parameters": {
+        "value": "Binary Data",
+        "dataPropertyName": "source_file_hash"
+      },
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        112,
+        240
+      ],
+      "id": "a24f5981-68f4-44c1-800b-7d7a31789ada",
+      "name": "Compute Idempotency Hash"
+    },
+    {
+      "parameters": {
+        "inputDataFieldName": "lease_file",
+        "name": "={{ $('Compute Idempotency Hash').first().json.source_file_hash }}.pdf",
+        "driveId": {
+          "__rl": true,
+          "value": "My Drive",
+          "mode": "list",
+          "cachedResultName": "My Drive",
+          "cachedResultUrl": "https://drive.google.com/drive/my-drive"
+        },
+        "folderId": {
+          "__rl": true,
+          "value": "1OqZ1Dxu5mo3uaMMtBgnfZn33tPShdQji",
+          "mode": "list",
+          "cachedResultName": "COMMERCIAL REALESTATE",
+          "cachedResultUrl": "https://drive.google.com/drive/folders/1OqZ1Dxu5mo3uaMMtBgnfZn33tPShdQji"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1536,
+        480
+      ],
+      "id": "f1d2cada-aa8c-4796-9515-7948a651da24",
+      "name": "Upload to Google Drive",
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "82JP1K8coZyAt7tB",
+          "name": "Google Drive account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Retrieve the binary attachment from the Gate node\nconst intakeNode = $('File Type & Size Gate').first();\nconst hashNode = $('Compute Idempotency Hash').first();\n\nreturn [{\n  json: {\n    ...intakeNode.json,\n    source_file_hash: hashNode.json.source_file_hash\n  },\n  binary: {\n    lease_file: intakeNode.binary.lease_file\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        976,
+        256
+      ],
+      "id": "9a28859d-282c-40ee-ac4a-618f41d54a73",
+      "name": "Restore Intake Context"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-preview:generateContent?key=AIzaSyDx4f4Jr4YkOvXnt8wqGuWz6gUCwypFNb0",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  JSON.stringify({\n    \"contents\": [\n      {\n        \"parts\": [\n          {\n            \"inline_data\": {\n              \"mime_type\": \"application/pdf\",\n              \"data\": $json.base64_data\n            }\n          },\n          {\n            \"text\": \"Analyze this commercial real estate lease document and extract the following fields strictly into a valid JSON object matching this schema without markdown code blocks:\\n\\n{\\n  \\\"lease_start_date\\\": \\\"YYYY-MM-DD or null\\\",\\n  \\\"lease_end_date\\\": \\\"YYYY-MM-DD or null\\\",\\n  \\\"base_rent\\\": number or null,\\n  \\\"rent_frequency\\\": \\\"monthly | quarterly | annual or null\\\",\\n  \\\"escalation_type\\\": \\\"percentage | fixed_step | index_cpi | none\\\",\\n  \\\"escalation_rate\\\": number or null,\\n  \\\"security_deposit\\\": number or null,\\n  \\\"cam_charges_annual\\\": number or null,\\n  \\\"renewal_option\\\": boolean,\\n  \\\"renewal_notice_days\\\": number or null,\\n  \\\"break_clause_present\\\": boolean,\\n  \\\"break_clause_terms\\\": \\\"string summary or null\\\",\\n  \\\"confidence_score\\\": number between 0.0 and 1.0\\n}\"\n          }\n        ]\n      }\n    ],\n    \"generationConfig\": {\n      \"response_mime_type\": \"application/json\",\n      \"temperature\": 0.1\n    }\n  })\n}}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1664,
+        256
+      ],
+      "id": "1eefac94-9885-4b11-8522-6bb0e50fcfa5",
+      "name": "Extract Lease with Gemini"
+    },
+    {
+      "parameters": {
+        "operation": "binaryToPropery",
+        "binaryPropertyName": "lease_file",
+        "destinationKey": "base64_data",
+        "options": {
+          "keepSource": "binary"
+        }
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        1408,
+        256
+      ],
+      "id": "a55ef0c4-c2cf-4020-8d3d-31481bd7addb",
+      "name": "Convert PDF to Base64"
+    },
+    {
+      "parameters": {
+        "jsCode": "const geminiRaw = $('Extract Lease with Gemini').first().json;\nconst driveData = $('Upload to Google Drive').first().json;\nconst intakeContext = $('Restore Intake Context').first().json;\n\n// Parse the inner text string returned by Gemini\nconst rawText = geminiRaw.candidates[0].content.parts[0].text;\nconst extractedFields = JSON.parse(rawText);\n\nreturn [{\n  json: {\n    client_id: intakeContext.client_id,\n    slack_channel_id: intakeContext.slack_channel_id,\n    source_file_hash: intakeContext.source_file_hash,\n    source_file_url: driveData.webViewLink,\n    drive_file_id: driveData.id,\n    ...extractedFields,\n    raw_extraction: extractedFields,\n    extraction_model: geminiRaw.modelVersion || 'gemini-3.1-flash-lite-preview'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2048,
+        256
+      ],
+      "id": "4a59ed19-adba-4a56-ac37-f45ee255a3d1",
+      "name": "Parse & Merge Extraction"
+    },
+    {
+      "parameters": {
+        "jsCode": "const insertedLease = $('Insert Lease Record').first().json;\nconst extraction = $('Validate Extraction').first().json;\n\nconst clauses = [];\n\n// 1. Break clause\nif (extraction.break_clause_present && extraction.break_clause_terms) {\n  clauses.push({\n    lease_id: insertedLease.lease_id,\n    clause_type: 'break_clause',\n    clause_text: String(extraction.break_clause_terms)\n  });\n}\n\n// 2. Renewal clause\nif (extraction.renewal_option) {\n  const days = extraction.renewal_notice_days ? `${extraction.renewal_notice_days} days` : 'standard notice';\n  clauses.push({\n    lease_id: insertedLease.lease_id,\n    clause_type: 'renewal_option',\n    clause_text: `Renewal option available with ${days} prior written notice.`\n  });\n}\n\n// 3. Escalation clause\nif (extraction.escalation_type && extraction.escalation_type !== 'none') {\n  const rate = extraction.escalation_rate ? `${extraction.escalation_rate * 100}%` : 'specified index';\n  clauses.push({\n    lease_id: insertedLease.lease_id,\n    clause_type: 'escalation',\n    clause_text: `Rent escalation structure: ${extraction.escalation_type} at ${rate}.`\n  });\n}\n\n// 4. Financial summary\nclauses.push({\n  lease_id: insertedLease.lease_id,\n  clause_type: 'financial_summary',\n  clause_text: `Base rent is ${extraction.base_rent} (${extraction.rent_frequency}). Lease term runs from ${extraction.lease_start_date} to ${extraction.lease_end_date}. Security deposit is ${extraction.security_deposit || 'not specified'}.`\n});\n\nreturn [{\n  json: {\n    lease_id: insertedLease.lease_id,\n    clauses: clauses,\n    inputs: clauses.map(c => c.clause_text)\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        256
+      ],
+      "id": "10232d3c-1cb7-48d5-8ad1-2b5116830b6b",
+      "name": "Prepare Clauses"
+    },
+    {
+      "parameters": {
+        "jsCode": "const clauses = $('Prepare Clauses').first().json.clauses;\nconst voyageData = $('Embed Clause - Voyage AI').first().json.data;\n\nreturn clauses.map((clause, idx) => ({\n  json: {\n    lease_id: clause.lease_id,\n    clause_type: clause.clause_type,\n    clause_text: clause.clause_text,\n    embedding: JSON.stringify(voyageData[idx].embedding)\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3280,
+        256
+      ],
+      "id": "13dd2262-190d-42c2-8c0d-9ad8776588f3",
+      "name": "Prepare Clause Inserts"
+    },
+    {
+      "parameters": {
+        "content": "#  TRIGGER AND NORMALIZING ATTACHMENT",
+        "height": 624,
+        "width": 848,
+        "color": "#27070D"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1200,
+        96
+      ],
+      "typeVersion": 1,
+      "id": "a1a9934f-dac9-4735-b0eb-047a96129749",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "# CHECKING FILE TYPE\n",
+        "height": 512,
+        "width": 544,
+        "color": "#3C1123"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -224,
+        128
+      ],
+      "typeVersion": 1,
+      "id": "6c0cc12f-551c-4b95-b6b9-150131b0a46e",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "# CHECKING DUPLICATE DATA",
+        "height": 432,
+        "width": 784,
+        "color": "#1C071D"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        448,
+        16
+      ],
+      "typeVersion": 1,
+      "id": "b186ad1b-ca38-41d4-9e20-d38589763eef",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "# STORING AND CONVERTING ATTACHMENT",
+        "height": 512,
+        "width": 528,
+        "color": "#090C34"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1344,
+        144
+      ],
+      "typeVersion": 1,
+      "id": "b7896de3-8e0d-4bcd-a4fc-1d3a6d1d7b8a",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "# EXTACTION AND PARSING",
+        "height": 288,
+        "width": 656,
+        "color": "#072540"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        1968,
+        160
+      ],
+      "typeVersion": 1,
+      "id": "d6c98ad7-89e1-44bc-8b46-12a91983076c",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "# CREATING EMBEDDING",
+        "height": 304,
+        "width": 944,
+        "color": "#0E2F43"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        2720,
+        160
+      ],
+      "typeVersion": 1,
+      "id": "82d6e674-e795-4c22-a15a-483afb7c3b39",
+      "name": "Sticky Note5"
+    },
+    {
+      "parameters": {
+        "content": "# NOTIFICATION",
+        "height": 288,
+        "width": 800,
+        "color": "#0B412F"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        3776,
+        160
+      ],
+      "typeVersion": 1,
+      "id": "4f79d886-9013-4d57-a021-396034e1c036",
+      "name": "Sticky Note6"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook - Lease Upload": {
+      "main": [
+        [
+          {
+            "node": "Generate Expected HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve Client from Sender": {
+      "main": [
+        [
+          {
+            "node": "Normalize Gmail Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "File Type & Size Gate": {
+      "main": [
+        [
+          {
+            "node": "Compute Idempotency Hash",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400 Invalid File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Is Duplicate?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Already Processed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Restore Intake Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Extraction": {
+      "main": [
+        [
+          {
+            "node": "Insert Lease Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Lease Record": {
+      "main": [
+        [
+          {
+            "node": "Prepare Clauses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Clause - Voyage AI": {
+      "main": [
+        [
+          {
+            "node": "Prepare Clause Inserts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Lease Clause": {
+      "main": [
+        [
+          {
+            "node": "Post Approval to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Approval to Slack": {
+      "main": [
+        [
+          {
+            "node": "Log Step - Ingestion Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Step - Ingestion Complete": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 Processing Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Expected HMAC": {
+      "main": [
+        [
+          {
+            "node": "File Type & Size Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Trigger - Lease Inbox": {
+      "main": [
+        [
+          {
+            "node": "Resolve Client from Sender",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Gmail Intake": {
+      "main": [
+        [
+          {
+            "node": "File Type & Size Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Idempotency Hash": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Intake Context": {
+      "main": [
+        [
+          {
+            "node": "Convert PDF to Base64",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Upload to Google Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to Google Drive": {
+      "main": [
+        [
+          {
+            "node": "Parse & Merge Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Lease with Gemini": {
+      "main": [
+        [
+          {
+            "node": "Parse & Merge Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert PDF to Base64": {
+      "main": [
+        [
+          {
+            "node": "Extract Lease with Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Merge Extraction": {
+      "main": [
+        [
+          {
+            "node": "Validate Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Clauses": {
+      "main": [
+        [
+          {
+            "node": "Embed Clause - Voyage AI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Clause Inserts": {
+      "main": [
+        [
+          {
+            "node": "Insert Lease Clause",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "4185a62a-7d7b-42c0-ba9b-9ed68ab6f721",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f9858edc060d4ef10e74815cdc4d84df2f3f450a335fa0c7add40cb11bdaaafc"
+  },
+  "nodeGroups": [],
+  "id": "xygmWngaTOLIsf1t",
+  "tags": []
+}

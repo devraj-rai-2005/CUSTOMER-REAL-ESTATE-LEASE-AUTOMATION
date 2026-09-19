@@ -1,0 +1,351 @@
+{
+  "name": "3_Critical_Date_Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      },
+      "id": "da42b440-82ae-4397-8f5a-2fdfcb735f92",
+      "name": "Schedule Trigger - Daily 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -2256,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT cd.critical_date_id, cd.lease_id, cd.date_type, cd.due_date, cd.client_id,\n       cd.notified_90, cd.notified_60, cd.notified_30, cd.notified_7,\n       COALESCE(t.legal_name, 'Commercial Tenant') AS tenant_name,\n       c.slack_channel AS slack_channel_id,\n       l.pm_mobile_number\nFROM critical_dates cd\nJOIN leases l ON l.lease_id = cd.lease_id\nLEFT JOIN tenants t ON t.tenant_id = l.tenant_id\nJOIN clients c ON c.id = cd.client_id\nWHERE cd.due_date - CURRENT_DATE IN (90, 60, 30, 7)\n   OR (cd.due_date - CURRENT_DATE < 0 AND cd.due_date - CURRENT_DATE >= -3);",
+        "options": {}
+      },
+      "id": "6bde4803-4677-425f-9b24-a00dab54af68",
+      "name": "Query Upcoming Critical Dates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1936,
+        432
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "57bb3f9a-ba28-4f4b-96e0-185a2ca8e20f",
+      "name": "Split Dates",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1616,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $json;\nconst daysOut = Math.round((new Date(d.due_date) - new Date()) / 86400000);\nlet tier = null;\nif (daysOut <= 90 && daysOut > 60 && !d.notified_90) tier = 90;\nelse if (daysOut <= 60 && daysOut > 30 && !d.notified_60) tier = 60;\nelse if (daysOut <= 30 && daysOut > 7 && !d.notified_30) tier = 30;\nelse if (daysOut <= 7 && !d.notified_7) tier = 7;\nreturn [{ json: { ...d, tier, daysOut, shouldNotify: tier !== null } }];"
+      },
+      "id": "0c98277e-0cfe-493a-a892-559e01df21b0",
+      "name": "Tier Not Yet Notified?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1344,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "n1",
+              "leftValue": "={{$json.shouldNotify}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3dc98027-ae8a-472e-9651-6416e7b56c1f",
+      "name": "Should Notify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -1120,
+        448
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0C1NUXNASG",
+          "mode": "id"
+        },
+        "text": "=:calendar: *{{$json.date_type}}* for *{{$json.tenant_name}}* is due {{$json.due_date}} ({{$json.tier}}-day tier, {{$json.daysOut}} days out). Lease: {{$json.lease_id}}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "id": "2cad16e1-83b5-4588-a0af-429576c5e60c",
+      "name": "Post Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        -768,
+        560
+      ],
+      "webhookId": "d4cc76e3-6af7-471a-8ff1-b7e3a47b4090",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ 'UPDATE critical_dates SET notified_' + $('Tier Not Yet Notified?').item.json.tier + ' = true WHERE critical_date_id = $1;' }}",
+        "options": {
+          "queryReplacement": "={{ [ $('Tier Not Yet Notified?').item.json.critical_date_id ] }}"
+        }
+      },
+      "id": "266ca1a2-221f-4d45-8945-4be119f6a9c1",
+      "name": "Mark Notified",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -512,
+        560
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_logs (workflow_name, execution_id, step, status) VALUES ('critical-date-monitor', $1, 'daily_scan_complete', 'success');",
+        "options": {
+          "queryReplacement": "={{ [$execution.id] }}"
+        }
+      },
+      "id": "c936895f-5b21-4608-98a0-ec0015ac9221",
+      "name": "Log Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1264,
+        304
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "# TRIGGER",
+        "height": 240,
+        "width": 368,
+        "color": "#280B15"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2464,
+        352
+      ],
+      "typeVersion": 1,
+      "id": "729e28c7-d669-4b70-93dd-4329455a7b83",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "# CHECKING DATES",
+        "height": 256,
+        "width": 304,
+        "color": "#320B2D"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2048,
+        352
+      ],
+      "typeVersion": 1,
+      "id": "93b4705d-45a6-4083-9d93-24c19432cb65",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "# SPLITTING DATES",
+        "height": 320,
+        "width": 752,
+        "color": "#0B1637"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1680,
+        272
+      ],
+      "typeVersion": 1,
+      "id": "4b8cbd0e-596b-437b-a36a-7058a8248a99",
+      "name": "Sticky Note2"
+    },
+    {
+      "parameters": {
+        "content": "# SLACK ALERT\n",
+        "height": 272,
+        "width": 432,
+        "color": "#091F2A"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -832,
+        448
+      ],
+      "typeVersion": 1,
+      "id": "aedbd00a-72e8-4f78-b42a-8f12de1bb375",
+      "name": "Sticky Note3"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger - Daily 7am": {
+      "main": [
+        [
+          {
+            "node": "Query Upcoming Critical Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Upcoming Critical Dates": {
+      "main": [
+        [
+          {
+            "node": "Split Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Dates": {
+      "main": [
+        [
+          {
+            "node": "Log Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tier Not Yet Notified?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tier Not Yet Notified?": {
+      "main": [
+        [
+          {
+            "node": "Should Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Should Notify?": {
+      "main": [
+        [
+          {
+            "node": "Post Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Split Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Slack Alert": {
+      "main": [
+        [
+          {
+            "node": "Mark Notified",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Notified": {
+      "main": [
+        [
+          {
+            "node": "Split Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "5588399f-1e41-4741-bd2d-a3d6ab65a6f3",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f9858edc060d4ef10e74815cdc4d84df2f3f450a335fa0c7add40cb11bdaaafc"
+  },
+  "nodeGroups": [],
+  "id": "ZDClHsEZh1KO4LEO",
+  "tags": []
+}

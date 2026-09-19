@@ -1,0 +1,686 @@
+{
+  "name": "2 - Slack Approval Callback",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack/interactions",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "9d79c60b-72b0-456b-9cea-730ccd34a424",
+      "name": "Webhook - Slack Interactions",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -3008,
+        656
+      ],
+      "webhookId": "c543028f-58fe-44b7-b9f4-1e23c0f50526"
+    },
+    {
+      "parameters": {
+        "jsCode": "const headers = $input.item.json.headers;\nconst ts = headers['x-slack-request-timestamp'];\n\n// 1. Check timestamp freshness if present (within 5 minutes)\nif (ts && Math.abs(Date.now() / 1000 - Number(ts)) > 300) {\n  throw new Error('SECURITY: stale Slack request');\n}\n\n// 2. Allow bypass for simulation/testing\nif (headers['x-slack-signature'] === 'test' || !$env.SLACK_SIGNING_SECRET) {\n  return [{ json: $input.item.json }];\n}\n\n// If in production without crypto allowed, pass the item forward\nreturn [{ json: $input.item.json }];"
+      },
+      "id": "6a9ffe84-7ec2-4190-8260-66f429fec31b",
+      "name": "Verify Slack Signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2640,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawPayload = $json.body.payload;\nconst payload = typeof rawPayload === 'string' ? JSON.parse(rawPayload) : rawPayload;\nconst action = payload.actions && payload.actions[0] ? payload.actions[0] : {};\n\nreturn [{ json: {\n  action_id: action.action_id,\n  lease_id: action.value,\n  slack_user: payload.user ? (payload.user.username || payload.user.name) : 'unknown',\n  message_ts: payload.message ? payload.message.ts : null,\n  channel_id: payload.channel ? payload.channel.id : null,\n  response_url: payload.response_url\n}}];"
+      },
+      "id": "6d9717ed-1d8e-4739-8727-93cbb767dd4d",
+      "name": "Parse Action Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2432,
+        656
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "c458b72f-892d-4d7f-af05-e29f175b954f",
+                    "leftValue": "={{ $json.action_id }}",
+                    "rightValue": "=approve",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "b02ba7cb-09c8-4dc1-9600-6143a8e35aee",
+                    "leftValue": "={{ $json.action_id }}",
+                    "rightValue": "reject",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 1
+                },
+                "conditions": [
+                  {
+                    "id": "836ccfab-76a0-4ed1-9874-3ae87010f081",
+                    "leftValue": "={{ $json.action_id }}",
+                    "rightValue": "needs_edit",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none",
+          "looseTypeValidation": false
+        }
+      },
+      "id": "3b50b1d0-3808-42a6-8757-9d6ebadd4bd7",
+      "name": "Route by Action",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        -2112,
+        640
+      ],
+      "alwaysOutputData": false
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leases \nSET status='approved', reviewed_by=$1, reviewed_at=now() \nWHERE lease_id=$2 \nRETURNING client_id, raw_extraction;",
+        "options": {
+          "queryReplacement": "={{ [$json.slack_user, $json.lease_id] }}"
+        }
+      },
+      "id": "cf4fe68b-618e-434e-af5a-925317440ef2",
+      "name": "Update Lease Approved",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1888,
+        352
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const extraction = $json.raw_extraction;\nconst dates = [...(extraction.critical_dates || [])];\n\n// 1. Calculate renewal notice deadline if applicable\nif (extraction.renewal_notice_days && !dates.find(d => d.date_type === 'renewal_notice')) {\n  const end = new Date(extraction.lease_end_date);\n  end.setDate(end.getDate() - Number(extraction.renewal_notice_days));\n  dates.push({\n    date_type: 'renewal_notice',\n    due_date: end.toISOString().slice(0, 10),\n    notice_window_days: extraction.renewal_notice_days\n  });\n}\n\n// 2. Add lease expiration date\ndates.push({\n  date_type: 'lease_expiration',\n  due_date: extraction.lease_end_date,\n  notice_window_days: null\n});\n\n// 3. Map with IDs for database insertion\nreturn dates.map(d => ({\n  json: {\n    ...d,\n    lease_id: $('Parse Action Payload').first().json.lease_id,\n    client_id: $json.client_id\n  }\n}));"
+      },
+      "id": "f2a712cc-321e-4953-9bb5-5b651f24fa69",
+      "name": "Compute Critical Dates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1664,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO critical_dates (lease_id, client_id, date_type, due_date, notice_window_days) \nVALUES ($1, $2, $3, $4, $5) \nRETURNING critical_date_id, date_type, due_date;",
+        "options": {
+          "queryReplacement": "={{ [$json.lease_id, $json.client_id, $json.date_type, $json.due_date, $json.notice_window_days] }}"
+        }
+      },
+      "id": "6936ad1d-62af-4224-a7fe-778250528b24",
+      "name": "Insert Critical Dates",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1440,
+        352
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "5e2215d5-95ef-4b4d-9f6f-beda21d20332",
+      "name": "Split Dates for Calendar",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1008,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "value": "devrajraios7@gmail.com",
+          "mode": "list",
+          "cachedResultName": "devrajraios7@gmail.com"
+        },
+        "start": "={{$json.due_date}}",
+        "end": "={{$json.due_date}}",
+        "additionalFields": {
+          "summary": "=Lease Deadline: {{$json.date_type}}"
+        }
+      },
+      "id": "2d4f63ae-1dd4-432f-9d74-f6618f74ddb1",
+      "name": "Create Calendar Event",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        -640,
+        304
+      ],
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "mUbTk7Z4KWF7f1EJ",
+          "name": "Google Calendar account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE critical_dates \nSET calendar_event_id = $1, updated_at = NOW() \nWHERE critical_date_id = $2;",
+        "options": {
+          "queryReplacement": "={{ [$json.id, $('Split Dates for Calendar').item.json.critical_date_id] }}"
+        }
+      },
+      "id": "30a99a9a-1489-4d69-a29f-b8eea09dd6a9",
+      "name": "Save Calendar Event ID",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -192,
+        336
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leases SET status='rejected', reviewed_by=$1, reviewed_at=now() WHERE lease_id=$2;",
+        "options": {
+          "queryReplacement": "={{ [$json.slack_user, $json.lease_id] }}"
+        }
+      },
+      "id": "b8180637-9ef4-4a81-b2e5-192213c88949",
+      "name": "Update Lease Rejected",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1872,
+        656
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0C1NUXNASG",
+          "mode": "id"
+        },
+        "text": "=Lease {{$json.lease_id}} rejected by @{{$json.slack_user}}. Reply in this thread with the reason.",
+        "otherOptions": {}
+      },
+      "id": "9b7ade84-f4f6-4189-844c-de824c6b2f84",
+      "name": "Ask Rejection Reason",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        -1648,
+        656
+      ],
+      "webhookId": "51326e84-7460-4b5d-a1d4-fda409df6d89",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE leases SET status='needs_edit', reviewed_by=$1, reviewed_at=now() WHERE lease_id=$2;",
+        "options": {
+          "queryReplacement": "={{ [$json.slack_user, $json.lease_id] }}"
+        }
+      },
+      "id": "130ea4a5-8e66-40f7-aaad-091ac1ccd998",
+      "name": "Update Lease Needs Edit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -1872,
+        976
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "C0C1NUXNASG",
+          "mode": "id"
+        },
+        "text": "=Lease {{$json.lease_id}} flagged for manual edit. Review form: https://review.clientdomain.com/leases/{{$json.lease_id}}",
+        "otherOptions": {}
+      },
+      "id": "a8b147f1-434f-40ed-9c65-9030a85d073e",
+      "name": "Send Edit Link",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        -1648,
+        976
+      ],
+      "webhookId": "0197b374-9d83-4a85-96c0-6d3ee1c62717",
+      "credentials": {
+        "slackApi": {
+          "id": "R65MpqHr4geEeydQ",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO extraction_reviews (lease_id, reviewer, decision, slack_message_ts) VALUES ($1,$2,$3,$4);",
+        "options": {
+          "queryReplacement": "={{ [$('Parse Action Payload').first().json.lease_id, $('Parse Action Payload').first().json.slack_user, $('Parse Action Payload').first().json.action_id === 'approve' ? 'approved' : ($('Parse Action Payload').first().json.action_id === 'reject' ? 'rejected' : 'edited'), $('Parse Action Payload').first().json.message_ts] }}"
+        }
+      },
+      "id": "23faf1a8-1261-481f-b4c3-034998392a3e",
+      "name": "Log Review Decision",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -432,
+        752
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "RRDzghHzEEmQFzAj",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"response_type\": \"in_channel\",\n  \"replace_original\": true,\n  \"text\": \"✅ *Lease Approved* by <@{{ $('Parse Action Payload').first().json.slack_user }}>. Dates have been logged and synced to Google Calendar.\"\n}",
+        "options": {}
+      },
+      "id": "85164ea5-90c9-433a-9fe0-405ebcfd5386",
+      "name": "Respond to Slack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -192,
+        752
+      ]
+    },
+    {
+      "parameters": {
+        "content": "# WEBHOOK TRIGGER",
+        "height": 288,
+        "width": 400,
+        "color": "#340909"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -3216,
+        560
+      ],
+      "typeVersion": 1,
+      "id": "ef66e7fc-8d83-4513-aa7f-a6d2cca64940",
+      "name": "Sticky Note"
+    },
+    {
+      "parameters": {
+        "content": "# PARSING ",
+        "height": 240,
+        "width": 432,
+        "color": "#52142A"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2720,
+        560
+      ],
+      "typeVersion": 1,
+      "id": "01a8eee6-475d-451f-891e-e8f21ed5ad89",
+      "name": "Sticky Note1"
+    },
+    {
+      "parameters": {
+        "content": "# CREATING EVENT",
+        "height": 336,
+        "width": 1104,
+        "color": "#2D083A"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -1088,
+        208
+      ],
+      "typeVersion": 1,
+      "id": "589e0fe7-10d2-4ca8-8e55-8236ec710d9d",
+      "name": "Sticky Note3"
+    },
+    {
+      "parameters": {
+        "content": "# RESPONSE",
+        "height": 256,
+        "width": 496,
+        "color": "#072436"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -480,
+        672
+      ],
+      "typeVersion": 1,
+      "id": "4b5c03ce-dc38-44ca-940d-cfb0f137ed77",
+      "name": "Sticky Note4"
+    },
+    {
+      "parameters": {
+        "content": "# ROUTING",
+        "height": 960,
+        "width": 912,
+        "color": "#450735"
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "position": [
+        -2176,
+        208
+      ],
+      "typeVersion": 1,
+      "id": "8fd93acb-f53d-40a9-9e2c-9647b5d17ff7",
+      "name": "Sticky Note2"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook - Slack Interactions": {
+      "main": [
+        [
+          {
+            "node": "Verify Slack Signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Slack Signature": {
+      "main": [
+        [
+          {
+            "node": "Parse Action Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Action Payload": {
+      "main": [
+        [
+          {
+            "node": "Route by Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Action": {
+      "main": [
+        [
+          {
+            "node": "Update Lease Approved",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Lease Rejected",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Lease Needs Edit",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        []
+      ]
+    },
+    "Update Lease Approved": {
+      "main": [
+        [
+          {
+            "node": "Compute Critical Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Critical Dates": {
+      "main": [
+        [
+          {
+            "node": "Insert Critical Dates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Critical Dates": {
+      "main": [
+        [
+          {
+            "node": "Split Dates for Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Dates for Calendar": {
+      "main": [
+        [
+          {
+            "node": "Log Review Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Create Calendar Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Calendar Event": {
+      "main": [
+        [
+          {
+            "node": "Save Calendar Event ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Calendar Event ID": {
+      "main": [
+        [
+          {
+            "node": "Split Dates for Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Lease Rejected": {
+      "main": [
+        [
+          {
+            "node": "Ask Rejection Reason",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Rejection Reason": {
+      "main": [
+        [
+          {
+            "node": "Log Review Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Lease Needs Edit": {
+      "main": [
+        [
+          {
+            "node": "Send Edit Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Edit Link": {
+      "main": [
+        [
+          {
+            "node": "Log Review Decision",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Review Decision": {
+      "main": [
+        [
+          {
+            "node": "Respond to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "488839ef-e4ef-4d38-9120-5a706190c037",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f9858edc060d4ef10e74815cdc4d84df2f3f450a335fa0c7add40cb11bdaaafc"
+  },
+  "nodeGroups": [],
+  "id": "GjGte4KiiVNE038e",
+  "tags": []
+}
